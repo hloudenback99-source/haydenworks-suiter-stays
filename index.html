@@ -1388,10 +1388,15 @@ function renderTrip() {
   } else if (b.status === "checked_in") {
     acts.push('<button class="btn" id="tr-checkout">Check out</button>');
     acts.push('<button class="btn ghost" id="tr-cancel">Cancel booking</button>');
+  } else if (b.status === "completed") {
+    acts.push('<button class="btn" id="tr-review">Review your host</button>');
+    acts.push('<div id="tr-review-form"></div>');
   } else if (b.status === "cancelled" && b.cancellation) {
     acts.push('<p class="small muted center" style="margin:0">Cancelled. ' + esc(b.cancellation.note || b.cancellation.basis || "") + "</p>");
   }
   $("tr-actions").innerHTML = acts.join("");
+  const rvBtn = $("tr-review");
+  if (rvBtn) rvBtn.addEventListener("click", () => renderReviewForm());
   const ciBtn = $("tr-checkin");
   if (ciBtn) ciBtn.addEventListener("click", openCheckin);
   const coBtn = $("tr-checkout");
@@ -1399,6 +1404,47 @@ function renderTrip() {
   const cxBtn = $("tr-cancel");
   if (cxBtn) cxBtn.addEventListener("click", cancelTrip);
 }
+const REVIEW_QS_HOST = [
+  { ref: "gh_comm", text: "How was communication with your host?", taps: ["Quick and helpful", "Fine", "Hard to reach"] },
+  { ref: "gh_hosp", text: "How did hosting come across?", taps: ["Personal and welcoming", "Pleasant", "Strictly business"] },
+  { ref: "gh_checkout", text: "How were the checkout asks?", taps: ["Light, almost nothing", "Fair", "A long list"] },
+  { ref: "gh_flex", text: "How flexible was your host when plans changed?", taps: ["Very flexible", "Fair", "Firm on everything"] },
+  { ref: "gh_touch", text: "Did the stay carry a personal touch?", taps: ["Thoughtful extras", "A little", "Just the basics, as listed"] },
+  { ref: "gh_local", text: "How local was the guidance?", taps: ["Great tips, felt local", "Some basics", "On our own"] },
+];
+function renderReviewForm() {
+  const box = $("tr-review-form");
+  if (!box) return;
+  box.innerHTML = '<div class="card" style="margin-top:12px"><h3 style="margin:0 0 6px;font-size:17px">Your review</h3>' +
+    '<p class="muted small" style="margin:0 0 10px">Reviews are blind: neither side sees the other until both are in, or the window closes. Your answers also feed the style lines on your host\'s profile.</p>' +
+    '<label class="small" for="rv-rating">Overall rating</label>' +
+    '<select id="rv-rating" style="width:100%;margin:4px 0 10px"><option value="5">5 stars</option><option value="4">4 stars</option><option value="3">3 stars</option><option value="2">2 stars</option><option value="1">1 star</option></select>' +
+    REVIEW_QS_HOST.map((q) => '<label class="small" for="rv-' + q.ref + '">' + esc(q.text) + '</label><select id="rv-' + q.ref + '" style="width:100%;margin:4px 0 10px"><option value="">No answer</option>' + q.taps.map((t, i) => '<option value="' + i + '">' + esc(t) + "</option>").join("") + "</select>").join("") +
+    '<label class="small" for="rv-body">Anything else?</label><textarea id="rv-body" rows="3" style="width:100%;margin:4px 0 10px"></textarea>' +
+    '<button class="btn" id="rv-submit">Submit review</button></div>';
+  $("rv-submit").addEventListener("click", submitReviewForm);
+}
+async function submitReviewForm() {
+  const b = state.trip;
+  const taps = {};
+  REVIEW_QS_HOST.forEach((q) => {
+    const el = $("rv-" + q.ref);
+    if (el && el.value !== "") taps[q.ref] = parseInt(el.value, 10);
+  });
+  const payload = { booking_id: b.id, rating: parseInt($("rv-rating").value, 10), body: $("rv-body").value || null, taps };
+  try {
+    if (state.live) {
+      const r = await fn("/api/reviews", { method: "POST", body: JSON.stringify(payload) });
+      toast(r.state === "published" ? "Review published. Thank you." : "Review saved. It publishes when your host's review is in, or when the window closes.");
+    } else {
+      b.reviewed = true;
+      toast("Review saved. It publishes when your host's review is in, or when the window closes.");
+    }
+    $("tr-review-form").innerHTML = "";
+    const btn = $("tr-review"); if (btn) btn.style.display = "none";
+  } catch (e) { toast(e.message); }
+}
+
 async function cancelTrip() {
   const b = state.trip;
   if (!state.cancelArmed) {
