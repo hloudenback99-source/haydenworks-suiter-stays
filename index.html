@@ -270,6 +270,9 @@
       <button class="btn" id="s-go">Search stays</button>
     </div>
     <div style="height:14px"></div>
+    <button class="btn secondary" id="home-tastes">Local Tastes</button>
+    <p class="muted small" style="margin:8px 0 0">Local people and businesses you can book into a stay, once the host and the Taste have both approved the pairing.</p>
+    <div style="height:14px"></div>
     <h3 style="margin:6px 0 10px" id="results-title">Stays for you</h3>
     <div class="stack" id="results"></div>
     <div style="height:14px"></div>
@@ -310,6 +313,7 @@
       <div style="height:12px"></div>
       <button class="btn" id="det-book">Book this stay</button>
     </div>
+    <div id="det-tastes"></div>
   </div>
 </section>
 
@@ -485,6 +489,18 @@
       <div style="height:10px"></div>
       <div id="cal-events"></div>
     </div>
+  </div>
+</section>
+
+<!-- Screen: Local Tastes (Phase 6). The guest-facing supply
+     surface: real Taste storefronts from the directory, honest
+     empty until Tastes set up. Booking one into a stay happens
+     on the stay itself, after host and Taste approval. -->
+<section class="screen" id="scr-tastes" style="justify-content:flex-start">
+  <div class="wrap">
+    <div class="topbar"><button class="backbtn" data-back="scr-home" aria-label="Back">&#8592;</button><h2 style="margin:0;font-size:20px">Local Tastes</h2></div>
+    <p class="muted small" style="margin:0 0 12px">Chefs, guides, makers, and more, local to where you stay. A Taste joins a stay from that stay's page, once its host has approved the pairing.</p>
+    <div class="stack" id="tastes-list"></div>
   </div>
 </section>
 
@@ -978,8 +994,46 @@ function renderDetail() {
     (l.tax.state === "rate_not_set"
       ? "Occupancy tax: the rate for this county is not set yet, so quotes show the stay total before tax."
       : "Occupancy tax for this county is included in your quote.");
+  const lt = l.local_tastes || null;
+  const ltTastes = (lt && lt.tastes) || [];
+  const ltPicks = lt && lt.collection ? (lt.collection.entries || []).filter((e) => !e.taste_account_id) : [];
+  const ltItin = lt && lt.collection ? lt.collection.itinerary : null;
+  $("det-tastes").innerHTML = (ltTastes.length || ltPicks.length)
+    ? '<div style="height:14px"></div><div class="card"><h3 style="margin:0 0 6px">Local Tastes at this stay</h3>' +
+      ltTastes.map((t) =>
+        '<div style="padding:8px 0;border-bottom:1px solid var(--line)"><b>' + esc(t.profile.display_name || "A Taste") + "</b>" +
+        (t.services || []).map((sv) => '<br><span class="muted small">' + esc(sv.name) + (sv.base_price_cents != null ? " &middot; " + money(sv.base_price_cents) : "") + "</span>").join("") +
+        "</div>"
+      ).join("") +
+      ltPicks.map((e) => '<div style="padding:8px 0;border-bottom:1px solid var(--line)"><b>' + esc(e.name || "A local pick") + "</b>" + (e.note ? '<br><span class="muted small">' + esc(e.note) + "</span>" : "") + "</div>").join("") +
+      (ltItin ? '<p class="small" style="margin:10px 0 0"><b>' + esc(ltItin.title || "A local itinerary") + "</b>" + (ltItin.price_cents != null ? ' <span class="muted">&middot; ' + money(ltItin.price_cents) + "</span>" : "") + "</p>" : "") +
+      '<p class="muted small" style="margin:8px 0 0">Booked ahead, a Taste is paid at check-in; decided mid-stay, at checkout.</p></div>'
+    : "";
   $("det-price").textContent = money(l.base_price_cents);
   $("det-fee").textContent = l.fee_pct_display ? ("Host platform fee " + l.fee_pct_display + "%") : "";
+}
+
+/* ---------------- Local Tastes (Phase 6) ---------------- */
+async function openTastes() {
+  show("scr-tastes");
+  const box = $("tastes-list");
+  if (!state.live) {
+    box.innerHTML = '<div class="empty">Preview mode.<br>Live, every set-up Taste appears here with its services.</div>';
+    return;
+  }
+  box.innerHTML = '<div class="empty">Loading...</div>';
+  let tastes = [];
+  try { tastes = (await fn("/api/tastes")).tastes || []; } catch (e) { /* honest empty below */ }
+  box.innerHTML = tastes.length
+    ? tastes.map((t) =>
+        '<div class="card"><b>' + esc(t.profile.display_name || "A Taste") + "</b>" +
+        (t.business ? ' <span class="muted small">' + esc(t.business.legal_name) + "</span>" : "") +
+        ((t.categories || []).length ? '<br><span class="muted small">' + t.categories.map(esc).join(" &middot; ") + "</span>" : "") +
+        (t.service_area ? '<br><span class="muted small">Serves ' + esc(t.service_area) + "</span>" : "") +
+        (t.services || []).map((sv) => '<br><span class="small">' + esc(sv.name) + (sv.base_price_cents != null ? " &middot; " + money(sv.base_price_cents) : "") + "</span>").join("") +
+        "</div>"
+      ).join("")
+    : '<div class="empty">No Tastes have set up yet.<br>When local people and businesses open their storefronts, they appear here.</div>';
 }
 
 /* ---------------- booking flow ---------------- */
@@ -1560,6 +1614,7 @@ function wire() {
   $("li-go").addEventListener("click", doLogin);
   $("s-go").addEventListener("click", runSearch);
   $("home-trips").addEventListener("click", () => { renderTrips(); show("scr-trips"); });
+  $("home-tastes").addEventListener("click", () => openTastes());
   $("home-logout").addEventListener("click", () => {
     state.token = null;
     state.me = null;
