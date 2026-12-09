@@ -517,7 +517,7 @@
    whole flow can be reviewed offline. Fixture tax rates ship empty,
    like the real table: every fixture quote shows the flagged
    rate-not-set state until a test or a demo sets one. */
-const DEPLOY = { supabaseUrl: "https://fafowzslfscgtahqokpu.supabase.co", supabaseAnonKey: "sb_publishable_PNEFTDNzwf0b5Waecour_w_GMhFV12t" };
+const DEPLOY = { supabaseUrl: "https://cepslyfnpoahulkqprqo.supabase.co", supabaseAnonKey: "sb_publishable_p5g2nOGkA2IAKr14JfY9IQ_OYY9-A7j" };
 
 const ROLES = [
   { key: "guest", glyph: "&#127968;", title: "Guest", blurb: "Book stays and experiences" },
@@ -840,7 +840,10 @@ async function doLogin() {
     state.token = s.access_token;
     await loadLive();
     enterHome();
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    if (String(e.message).includes("account_not_bootstrapped")) { toast("Your account setup is not finished yet. Open Feeds to finish setting up your account, then come back here."); return; }
+    toast(e.message);
+  }
 }
 async function loadLive() {
   const me = await fn("/api/me");
