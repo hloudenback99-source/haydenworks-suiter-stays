@@ -373,6 +373,7 @@
         <button class="selchip" data-timing="check_out">At check-out</button>
       </div>
       <p class="small muted" style="margin:10px 0 0" id="bx-paynote"></p>
+      <div id="bx-tastes"></div>
       <div style="height:16px"></div>
       <button class="btn" id="bx-go">Review the booking</button>
     </div>
@@ -434,6 +435,8 @@
       <div id="tr-taxflag" style="margin-top:10px"></div>
       <div id="tr-clean" style="margin-top:10px"></div>
     </div>
+    <div id="tr-guidebook"></div>
+    <div id="tr-addons"></div>
     <div style="height:14px"></div>
     <div class="card">
       <h3 style="margin:0 0 8px">Messages from your host</h3>
@@ -646,6 +649,12 @@ const FIXTURE_DETAILS = {
       { label: "Take out the trash", requires_photo: false },
       { label: "Photograph the thermostat", requires_photo: true } ],
     host: { account_id: "fx-host", display_name: "Demo Host", home_location: "Pensacola, FL" },
+    local_tastes: { tastes: [
+      { relationship_id: "fx-rel-1", taste: { account_id: "fx-taste-1", display_name: "Gulf Table Private Chefs", vetting_status: "verified" },
+        services: [{ id: "fx-svc-1", name: "Sunset private chef dinner", base_price_cents: 24000 }] },
+      { relationship_id: "fx-rel-2", taste: { account_id: "fx-taste-2", display_name: "Bayou Boat Days", vetting_status: "in_review" },
+        services: [{ id: "fx-svc-2", name: "Morning bay cruise", base_price_cents: 15000 }] },
+    ], collection: null },
     unavailable_offsets: [20], tax: { state: "rate_not_set", county: "Escambia", rate_bps: null } },
   "fx-s2": { checkout_items: [], host: { account_id: "fx-host", display_name: "Demo Host", home_location: "Bend, OR" },
     unavailable_offsets: [], tax: { state: "rate_not_set", county: "Deschutes", rate_bps: null } },
@@ -850,6 +859,7 @@ async function doSignup() {
     const s = await authPost("/signup", { email, password: pass, data: { display_name: name } });
     state.token = s.access_token;
     if (!state.token) { toast("Check your inbox to confirm your email, then log in."); show("scr-login"); return; }
+    saveStaysSession(s);
     await fn("/api/bootstrap", { method: "POST", body: JSON.stringify({ role: state.role, display_name: name, created_via_surface: "stays" }) });
     await loadLive();
     enterHome();
@@ -863,12 +873,61 @@ async function doLogin() {
   try {
     const s = await authPost("/token?grant_type=password", { email, password: pass });
     state.token = s.access_token;
+    saveStaysSession(s);
     await loadLive();
     enterHome();
   } catch (e) {
     if (String(e.message).includes("account_not_bootstrapped")) { toast("Your account setup is not finished yet. Open Feeds to finish setting up your account, then come back here."); return; }
     toast(e.message);
   }
+}
+/* Session persistence (full polish pass): the shape Hosts has
+   carried since its polish pass. The session survives a reload
+   or a full navigation and is cleared on logout. */
+const STAYS_SESSION_KEY = "suiter_stays_session";
+function saveStaysSession(session) {
+  if (!state.live || !session || !session.access_token) return;
+  try {
+    localStorage.setItem(STAYS_SESSION_KEY, JSON.stringify({
+      access_token: session.access_token,
+      refresh_token: session.refresh_token || null,
+    }));
+  } catch (e) { /* storage unavailable: the in-memory session still works */ }
+}
+function savedStaysSession() {
+  try {
+    const raw = localStorage.getItem(STAYS_SESSION_KEY);
+    const saved = raw ? JSON.parse(raw) : null;
+    return saved && saved.access_token ? saved : null;
+  } catch (e) { return null; }
+}
+function clearStaysSession() {
+  try { localStorage.removeItem(STAYS_SESSION_KEY); } catch (e) { /* nothing to clear */ }
+}
+async function restoreStaysSession() {
+  if (!state.live) return;
+  const saved = savedStaysSession();
+  if (!saved) return;
+  state.token = saved.access_token;
+  try {
+    await loadLive();
+    enterHome();
+    return;
+  } catch (e) {
+    if (saved.refresh_token) {
+      try {
+        const refreshed = await authPost("/token?grant_type=refresh_token", { refresh_token: saved.refresh_token });
+        saveStaysSession(refreshed);
+        state.token = refreshed.access_token;
+        await loadLive();
+        enterHome();
+        return;
+      } catch (refreshError) { /* fall through to a clean signed-out state */ }
+    }
+  }
+  state.token = null;
+  state.me = null;
+  clearStaysSession();
 }
 async function loadLive() {
   const me = await fn("/api/me");
@@ -938,6 +997,14 @@ function syncSearchInputs() {
 }
 async function runSearch() {
   syncSearchInputs();
+  /* The searched party size stays on the form (full polish
+     pass): the inputs are written back from state after the
+     search reads them, so the form keeps showing exactly what
+     was searched, guests included. */
+  if ($("s-q")) $("s-q").value = state.search.q || "";
+  if ($("s-in")) $("s-in").value = state.search.checkIn || "";
+  if ($("s-out")) $("s-out").value = state.search.checkOut || "";
+  if ($("s-guests")) $("s-guests").value = state.search.guests || 2;
   if (!state.live) {
     state.browse = fixtureSearch();
     renderResults();
@@ -990,6 +1057,7 @@ async function openListing(id) {
     state.detail = {
       listing: Object.assign({}, card, {
         photos: [], checkout_items: det.checkout_items, host: det.host,
+        local_tastes: det.local_tastes || null,
         unavailable_dates: det.unavailable_offsets.map((o) => dstr(o)), tax: det.tax,
       }),
     };
@@ -1007,12 +1075,16 @@ function renderDetail() {
   $("det-cover").style.cssText = coverStyle(l);
   $("det-badge").style.display = l.verified_listing ? "" : "none";
   $("det-title").textContent = l.title;
-  $("det-where").textContent = whereOf(l) + (l.county ? " &middot; " + l.county + " County" : "");
+  $("det-where").textContent = whereOf(l) + (l.county ? " · " + l.county + " County" : "");
   $("det-host").innerHTML = "Hosted by <b>" + esc(l.host.display_name || "your host") + "</b>" +
     (l.host.home_location ? ' &middot; <span class="muted">' + esc(l.host.home_location) + "</span>" : "");
+  /* A null bathrooms figure is hidden, not shown blank (full
+     polish pass). Bedrooms keeps its figure: 0 is meaningful
+     for event and RV listings. */
   const facts = [
     ["Sleeps", String(l.capacity ?? "")], ["Bedrooms", String(l.bedrooms ?? 0)],
-    ["Bathrooms", String(l.bathrooms ?? "")], ["Getting in", LOCK_LABEL[l.lock_type] || "Ask your host"],
+    ...(l.bathrooms == null ? [] : [["Bathrooms", String(l.bathrooms)]]),
+    ["Getting in", LOCK_LABEL[l.lock_type] || "Ask your host"],
   ];
   $("det-facts").innerHTML = facts.map((f) =>
     '<div class="fact"><span>' + f[0] + '</span><b>' + esc(f[1]) + "</b></div>").join("");
@@ -1180,15 +1252,21 @@ function startBooking() {
   const l = state.listing;
   if (!l) return;
   syncSearchInputs();
-  state.draft = {
-    listingId: l.id,
-    checkIn: state.search.checkIn || dstr(7),
-    checkOut: state.search.checkOut || dstr(10),
-    guests: state.search.guests || 2,
-    persona: state.search.persona || "",
-    charity: false, protection: "none", paymentTiming: "ahead",
-    quote: null, verification: null,
-  };
+  /* The draft survives moving back and forth between steps
+     (full polish pass): re-entering the flow for the same
+     listing keeps the dates, guests, extras and Taste addons
+     already chosen. Only a different listing starts fresh. */
+  if (!state.draft || state.draft.listingId !== l.id) {
+    state.draft = {
+      listingId: l.id,
+      checkIn: state.search.checkIn || dstr(7),
+      checkOut: state.search.checkOut || dstr(10),
+      guests: state.search.guests || 2,
+      persona: state.search.persona || "",
+      charity: false, protection: "none", paymentTiming: "ahead",
+      quote: null, verification: null, addons: [],
+    };
+  }
   $("bd-title").textContent = l.title;
   $("bd-in").value = state.draft.checkIn;
   $("bd-out").value = state.draft.checkOut;
@@ -1263,6 +1341,71 @@ function renderQuote() {
   $("bq-go").disabled = blocked;
   $("bq-go").textContent = blocked ? "Verification needed first" : "Continue";
 }
+/* Taste addons (full polish pass, item 14, with the vetting
+   gate from Hayden's 2026-12-12 ruling): the detail payload's
+   local_tastes carry each approved pairing with its services
+   and the Taste's vetting state. A verified Taste's services
+   can be added; a Taste still finishing verification shows its
+   services with the honest state and no add control, and the
+   function refuses those adds too (403 taste_not_vetted). */
+function detailTastes() {
+  const lt = state.detail && state.detail.listing ? state.detail.listing.local_tastes : null;
+  return (lt && lt.tastes) || [];
+}
+function tasteVetted(t) { return Boolean(t.taste && t.taste.vetting_status === "verified"); }
+function renderExtrasTastes() {
+  const box = $("bx-tastes");
+  if (!box) return;
+  const tastes = detailTastes();
+  if (!tastes.length) { box.innerHTML = ""; return; }
+  const chosen = (state.draft && state.draft.addons) || [];
+  box.innerHTML = '<label class="f">Local Tastes at this stay</label>' +
+    tastes.map((t) => {
+      const vetted = tasteVetted(t);
+      return '<div style="padding:8px 0;border-bottom:1px solid var(--line)"><b>' + esc((t.taste && t.taste.display_name) || "A Taste") + "</b>" +
+        (t.services || []).map((sv) => {
+          const on = chosen.some((a) => a.service_id === sv.id);
+          return '<div style="display:flex;gap:10px;align-items:center;padding:6px 0"><span style="flex:1">' + esc(sv.name) +
+            (sv.base_price_cents != null ? ' <span class="muted small">' + money(sv.base_price_cents) + "</span>" : "") + "</span>" +
+            (vetted ? '<button class="tgl' + (on ? " on" : "") + '" data-addon-toggle="' + esc(sv.id) + '" data-rel="' + esc(t.relationship_id) + '" aria-label="Add ' + esc(sv.name) + '"><i></i></button>' : "") +
+            "</div>";
+        }).join("") +
+        (vetted ? "" : '<p class="muted small" style="margin:4px 0 0">This Taste is finishing its verification, so its services cannot be added yet.</p>') +
+        "</div>";
+    }).join("") +
+    '<p class="muted small" style="margin:8px 0 0">Added now, a Taste is paid at check-in.</p>';
+  box.querySelectorAll("[data-addon-toggle]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const svcId = el.getAttribute("data-addon-toggle");
+      const relId = el.getAttribute("data-rel");
+      const t = detailTastes().find((x) => x.relationship_id === relId);
+      const sv = t && (t.services || []).find((x) => x.id === svcId);
+      if (!sv) return;
+      const ix = state.draft.addons.findIndex((a) => a.service_id === svcId);
+      if (ix >= 0) state.draft.addons.splice(ix, 1);
+      else state.draft.addons.push({ relationship_id: relId, service_id: sv.id, name: sv.name, price_cents: sv.base_price_cents, taste_name: (t.taste && t.taste.display_name) || "A Taste" });
+      renderExtras();
+    });
+  });
+}
+/* Attach the draft's chosen services to a created booking. A
+   failed attach never undoes the booking: the stay stands and
+   the guest hears exactly which service did not attach. */
+async function attachDraftAddons(booking) {
+  const chosen = (state.draft && state.draft.addons) || [];
+  if (!chosen.length) return;
+  booking.addons = booking.addons || [];
+  for (const a of chosen) {
+    if (state.live) {
+      try {
+        const r = await fn("/api/bookings/" + encodeURIComponent(booking.id) + "/addons", { method: "POST", body: JSON.stringify({ taste_relationship_id: a.relationship_id, service_id: a.service_id }) });
+        if (r.addon) booking.addons.push(r.addon);
+      } catch (e) { toast("Your stay is booked. " + a.name + " could not be added: " + e.message); }
+    } else {
+      booking.addons.push({ id: "fx-a" + Date.now() + Math.floor(Math.random() * 1000), service_id: a.service_id, service_ref: a.name, taste_name: a.taste_name, amount_cents: a.price_cents, status: "configuration_pending", pay_at: "check_in", decided: "pre_stay" });
+    }
+  }
+}
 function renderExtras() {
   $("bx-charity").classList.toggle("on", state.draft.charity);
   $("bx-protection").innerHTML = PROTECTION_OPTIONS.map((o) =>
@@ -1279,6 +1422,7 @@ function renderExtras() {
   $("bx-paynote").textContent = state.paymentsOn
     ? "Your card is collected securely through Stripe when you confirm."
     : "Card collection turns on when payments are configured for the platform. Your booking is recorded now, and the payment step completes once payments are live.";
+  renderExtrasTastes();
 }
 async function submitExtras() {
   try {
@@ -1297,6 +1441,11 @@ function renderConfirm() {
     '<div class="qline"><span class="lbl">Dates<span>' + prettyDate(q.check_in) + " to " + prettyDate(q.check_out) + '</span></span><span class="amt">' + q.nights + " nights</span></div>" +
     '<div class="qline"><span class="lbl">Guests</span><span class="amt">' + q.party_size + "</span></div>" +
     linesHtml(q.lines, q.total_cents, q.total_is_estimate) +
+    ((state.draft.addons || []).length
+      ? state.draft.addons.map((a) =>
+          '<div class="qline"><span class="lbl">' + esc(a.name) + "<span>" + esc(a.taste_name) + " · Paid at check-in</span></span>" +
+          '<span class="amt">' + money(a.price_cents) + "</span></div>").join("")
+      : "") +
     '<p class="small muted" style="margin:12px 0 0">Payment timing: ' +
     (state.draft.paymentTiming === "ahead" ? "Pay ahead" : state.draft.paymentTiming === "check_in" ? "At check-in" : "At check-out") +
     ". Cancellation follows this host's policy, shown on the listing.</p>";
@@ -1328,6 +1477,7 @@ async function confirmBooking() {
           body: "Hi " + name + ", your stay at " + state.listing.title + " is confirmed for " + d.checkIn + " to " + d.checkOut + " (" + q.nights + " nights). Your guidebook is unlocked in the app." }],
       });
       state.trips.unshift(booking);
+      await attachDraftAddons(booking);
       $("done-msg").textContent = booking.messages[0].body;
       show("scr-book-done");
       return;
@@ -1342,6 +1492,7 @@ async function confirmBooking() {
       }),
     });
     state.trips.unshift(r.booking);
+    await attachDraftAddons(r.booking);
     $("done-msg").textContent = (r.welcome_message && r.welcome_message.body) ||
       "Your stay is confirmed. Your guidebook is unlocked in the app.";
     show("scr-book-done");
@@ -1392,6 +1543,7 @@ async function openTrip(id) {
   if (!state.live) {
     const det = FIXTURE_DETAILS[b.listing_id];
     state.tripCheckoutItems = det ? det.checkout_items : [];
+    state.tripDetail = det ? Object.assign({}, b.listing || {}, { host: det.host, local_tastes: det.local_tastes || null }) : (b.listing || {});
   } else {
     try {
       const r = await fn("/api/bookings");
@@ -1405,7 +1557,8 @@ async function openTrip(id) {
     try {
       const det = await fn("/api/browse/" + encodeURIComponent(b.listing_id));
       state.tripCheckoutItems = det.listing.checkout_items || [];
-    } catch { state.tripCheckoutItems = []; }
+      state.tripDetail = det.listing;
+    } catch { state.tripCheckoutItems = []; state.tripDetail = b.listing || {}; }
   }
   state.trip = b;
   renderTrip();
@@ -1438,6 +1591,8 @@ function renderTrip() {
   $("tr-clean").innerHTML = clean
     ? '<div class="okbox">Turnover clean queued: your host\'s cleaner has the turnover on their list.</div>'
     : "";
+  renderTripGuidebook();
+  renderTripAddons();
   $("tr-messages").innerHTML = (b.messages || []).length
     ? b.messages.map((m) => '<div class="msgbox" style="margin-bottom:10px"><span class="small muted">' + esc(m.stage.replace("_", " ")) + "</span><br>" + esc(m.body) + "</div>").join("")
     : '<p class="muted small" style="margin:0">No messages yet.</p>';
@@ -1463,6 +1618,101 @@ function renderTrip() {
   if (coBtn) coBtn.addEventListener("click", openCheckout);
   const cxBtn = $("tr-cancel");
   if (cxBtn) cxBtn.addEventListener("click", cancelTrip);
+}
+/* Guidebook (full polish pass, item 20): the confirmation
+   promises an unlocked guidebook findable from My trips. This
+   section is built only from what the platform already holds:
+   the listing title and address, the check-in method and lock
+   type, the host's checkout list, and the host's name. Nothing
+   is invented beyond those fields; the host-authored guidebook
+   builder is a later pass. */
+function renderTripGuidebook() {
+  const box = $("tr-guidebook");
+  if (!box) return;
+  const b = state.trip;
+  const l = state.tripDetail || b.listing || {};
+  if (!["confirmed", "checked_in", "checked_out", "completed"].includes(b.status)) { box.innerHTML = ""; return; }
+  const addr = l.address || {};
+  const addrLine = [addr.line1, addr.city, addr.state].filter(Boolean).join(", ");
+  const hostName = (l.host && l.host.display_name) || l.host_display_name || "Your host";
+  const items = state.tripCheckoutItems || [];
+  box.innerHTML = '<div style="height:14px"></div><div class="card"><h3 style="margin:0 0 8px">Guidebook</h3>' +
+    '<p style="margin:0 0 6px"><b>' + esc(l.title || "Your stay") + "</b>" +
+    (addrLine ? '<br><span class="muted small">' + esc(addrLine) + "</span>" : "") + "</p>" +
+    '<p class="small" style="margin:0 0 6px">Hosted by ' + esc(hostName) + "<br>Getting in: " + esc(LOCK_LABEL[l.lock_type] || "Ask your host") + "</p>" +
+    (items.length
+      ? '<p class="small" style="margin:0 0 4px"><b>Before you leave</b></p>' +
+        items.map((i) => '<div class="checkrow" style="display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)"><span>' + esc(i.label) + (i.requires_photo ? ' <span class="muted small">(photo)</span>' : "") + "</span></div>").join("")
+      : "") +
+    "</div>";
+}
+/* Trip-page addons (full polish pass, item 14): the booking's
+   addons with their status and pay-at wording, plus an "Add to
+   your stay" section for approved services not yet added.
+   Mid-stay additions pay at checkout. The vetting gate applies
+   here too: an unvetted Taste's services show the honest state
+   and no add control. */
+function addonPayAtText(a, bookingStatus) {
+  return a.pay_at === "check_out" || (a.decided === "mid_stay")
+    ? "Paid at checkout"
+    : "Paid at check-in";
+}
+function renderTripAddons() {
+  const box = $("tr-addons");
+  if (!box) return;
+  const b = state.trip;
+  const addons = b.addons || [];
+  const canAdd = ["confirmed", "checked_in"].includes(b.status);
+  const lt = state.tripDetail ? state.tripDetail.local_tastes : null;
+  const tastes = (lt && lt.tastes) || [];
+  const addedIds = new Set(addons.map((a) => a.service_id));
+  const available = canAdd
+    ? tastes.flatMap((t) => (t.services || []).filter((sv) => !addedIds.has(sv.id)).map((sv) => ({ t, sv })))
+    : [];
+  if (!addons.length && !available.length) { box.innerHTML = ""; return; }
+  box.innerHTML = '<div style="height:14px"></div><div class="card"><h3 style="margin:0 0 8px">Taste addons</h3>' +
+    addons.map((a) =>
+      '<div style="padding:8px 0;border-bottom:1px solid var(--line)"><b>' + esc(a.service_ref || "Taste service") + "</b>" +
+      (a.taste_name ? ' <span class="muted small">with ' + esc(a.taste_name) + "</span>" : "") +
+      '<br><span class="muted small">' + money(a.amount_cents) + " · " + esc(addonPayAtText(a, b.status)) + " · " + esc(String(a.status || "").replace("_", " ")) + "</span></div>"
+    ).join("") +
+    (available.length
+      ? '<p class="small" style="margin:12px 0 4px"><b>Add to your stay</b></p>' +
+        available.map(({ t, sv }) => {
+          const vetted = tasteVetted(t);
+          return '<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)"><span style="flex:1">' + esc(sv.name) +
+            ' <span class="muted small">with ' + esc((t.taste && t.taste.display_name) || "A Taste") + (sv.base_price_cents != null ? " · " + money(sv.base_price_cents) : "") + "</span>" +
+            (vetted ? "" : '<br><span class="muted small">This Taste is finishing its verification, so it cannot be added yet.</span>') + "</span>" +
+            (vetted ? '<button class="btn secondary" data-trip-addon="' + esc(sv.id) + '" data-rel="' + esc(t.relationship_id) + '">Add</button>' : "") +
+            "</div>";
+        }).join("") +
+        '<p class="muted small" style="margin:8px 0 0">' + (b.status === "checked_in" ? "Added during your stay, a Taste is paid at checkout." : "Added now, a Taste is paid at check-in.") + "</p>"
+      : "") +
+    "</div>";
+  box.querySelectorAll("[data-trip-addon]").forEach((el) => {
+    el.addEventListener("click", () => addTripAddon(el.getAttribute("data-rel"), el.getAttribute("data-trip-addon")));
+  });
+}
+async function addTripAddon(relId, svcId) {
+  const b = state.trip;
+  if (!b) return;
+  const lt = state.tripDetail ? state.tripDetail.local_tastes : null;
+  const t = ((lt && lt.tastes) || []).find((x) => x.relationship_id === relId);
+  const sv = t && (t.services || []).find((x) => x.id === svcId);
+  if (state.live) {
+    try {
+      const r = await fn("/api/bookings/" + encodeURIComponent(b.id) + "/addons", { method: "POST", body: JSON.stringify({ taste_relationship_id: relId, service_id: svcId }) });
+      b.addons = b.addons || [];
+      if (r.addon) b.addons.push(r.addon);
+      toast("Added to your stay.");
+      renderTripAddons();
+    } catch (e) { toast(e.message); }
+  } else {
+    b.addons = b.addons || [];
+    b.addons.push({ id: "fx-a" + Date.now(), service_id: svcId, service_ref: sv ? sv.name : "Taste service", taste_name: t && t.taste ? t.taste.display_name : null, amount_cents: sv ? sv.base_price_cents : null, status: "configuration_pending", pay_at: b.status === "checked_in" ? "check_out" : "check_in", decided: b.status === "checked_in" ? "mid_stay" : "pre_stay" });
+    toast("Added to your stay.");
+    renderTripAddons();
+  }
 }
 const REVIEW_QS_HOST = [
   { ref: "gh_comm", text: "How was communication with your host?", taps: ["Quick and helpful", "Fine", "Hard to reach"] },
@@ -1722,6 +1972,7 @@ function wire() {
   $("home-trips").addEventListener("click", () => { renderTrips(); show("scr-trips"); });
   $("home-tastes").addEventListener("click", () => openTastes());
   $("home-logout").addEventListener("click", () => {
+    clearStaysSession();
     state.token = null;
     state.me = null;
     state.browse = [];
@@ -1816,6 +2067,7 @@ function wire() {
   renderResults();
   wire();
   show("scr-landing");
+  restoreStaysSession();
   loadCalendarEvents().then(() => {
     try { renderCalendar(); } catch (e) { /* decoration only */ }
   }, () => { /* decoration only */ });
