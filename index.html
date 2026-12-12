@@ -1580,18 +1580,18 @@ function renderCheckoutItems() {
     '<span class="grow"><span>' + esc(it.label) + (it.requires_photo ? ' <span class="muted small">(photo needed)</span>' : "") + "</span>" +
     (it.requires_photo ? '<input class="f photo" data-photo="' + i + '" placeholder="Photo link, https://">' : "") +
     "</span></div>").join("");
-  document.querySelectorAll("[data-co]").forEach((el) => el.addEventListener("change", checkoutReady));
-  document.querySelectorAll("[data-photo]").forEach((el) => el.addEventListener("input", checkoutReady));
+  document.querySelectorAll("#co-items [data-co]").forEach((el) => el.addEventListener("change", checkoutReady));
+  document.querySelectorAll("#co-items [data-photo]").forEach((el) => el.addEventListener("input", checkoutReady));
   checkoutReady();
 }
 function checkoutReady() {
   const items = state.tripCheckoutItems;
   let ok = true;
   items.forEach((it, i) => {
-    const box = document.querySelector('[data-co="' + i + '"]');
+    const box = document.querySelector('#co-items [data-co="' + i + '"]');
     if (!box || !box.checked) ok = false;
     if (it.requires_photo) {
-      const inp = document.querySelector('[data-photo="' + i + '"]');
+      const inp = document.querySelector('#co-items [data-photo="' + i + '"]');
       if (!inp || !inp.value.trim()) ok = false;
     }
   });
@@ -1601,7 +1601,7 @@ function checkoutReady() {
 async function doCheckout() {
   const b = state.trip;
   const completions = state.tripCheckoutItems.map((it, i) => {
-    const inp = document.querySelector('[data-photo="' + i + '"]');
+    const inp = document.querySelector('#co-items [data-photo="' + i + '"]');
     return { label: it.label, done: true, photo_ref: inp ? (inp.value.trim() || null) : null };
   });
   try {
