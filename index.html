@@ -737,6 +737,31 @@ function money(c) {
   if (c === null || c === undefined) return "To be set";
   return (c / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 }
+/* In-flight guard for primary actions. The first click disables the
+   button and shows a busy label until the action settles, so a slow
+   response cannot look like a dead click or submit the same action
+   twice. Buttons with element children are disabled without changing
+   their markup. */
+function guard(btn, fn) {
+  if (!btn || btn.disabled) return;
+  const plainText = btn.children.length === 0;
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.setAttribute("aria-busy", "true");
+  if (plainText) btn.textContent = "One moment...";
+  const done = () => {
+    btn.disabled = false;
+    btn.removeAttribute("aria-busy");
+    if (plainText) btn.textContent = label;
+  };
+  let result;
+  try { result = fn(); } catch (e) { done(); throw e; }
+  if (result && typeof result.then === "function") result.then(done, done);
+  else done();
+}
+function guarded(fn) {
+  return function (event) { guard(event && event.currentTarget, fn); };
+}
 function gradFor(id) {
   let h = 0;
   for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) % 997;
@@ -901,11 +926,18 @@ function fixtureSearch() {
   }
   return out;
 }
+function syncSearchInputs() {
+  const q = $("s-q");
+  const checkIn = $("s-in");
+  const checkOut = $("s-out");
+  const guests = $("s-guests");
+  if (q) state.search.q = q.value.trim();
+  if (checkIn) state.search.checkIn = checkIn.value;
+  if (checkOut) state.search.checkOut = checkOut.value;
+  if (guests) state.search.guests = Math.max(1, Number(guests.value) || 1);
+}
 async function runSearch() {
-  state.search.q = $("s-q").value.trim();
-  state.search.checkIn = $("s-in").value;
-  state.search.checkOut = $("s-out").value;
-  state.search.guests = Math.max(1, Number($("s-guests").value) || 1);
+  syncSearchInputs();
   if (!state.live) {
     state.browse = fixtureSearch();
     renderResults();
@@ -1147,6 +1179,7 @@ function linesHtml(lines, totalCents, totalIsEstimate) {
 function startBooking() {
   const l = state.listing;
   if (!l) return;
+  syncSearchInputs();
   state.draft = {
     listingId: l.id,
     checkIn: state.search.checkIn || dstr(7),
@@ -1209,12 +1242,19 @@ function renderQuote() {
     if (v.hard_fail) {
       blocked = true;
       vHtml = '<div class="warnbox"><b>This stay cannot be requested.</b><br>Your verification has a hard fail on file, which no host setting can waive. Contact support through Feeds if you believe this is wrong.</div>';
+    } else if (!v.eligible && v.reason === "verification_required") {
+      blocked = true;
+      vHtml = '<div class="warnbox"><b>Verification needed first.</b><br>This host has not set a custom threshold, so the platform default applies: verified guests only. Your verification is not complete yet.' +
+        (v.upgrade ? "<br><br><b>Complete your verification to book:</b> " + esc(v.upgrade.label) + ". " + esc(v.upgrade.description || "") + "<br>" + esc(v.upgrade.note || "") : "") +
+        "</div>";
     } else if (!v.eligible) {
       blocked = true;
       vHtml = '<div class="warnbox"><b>Almost there.</b><br>Your verification score is ' + v.score_pct +
         "% and this host asks for " + v.required_pct + "%." +
         (v.upgrade ? "<br><br><b>Upgrade your verification to request this stay:</b> " + esc(v.upgrade.label) + ". " + esc(v.upgrade.description || "") + "<br>" + esc(v.upgrade.note || "") : "") +
         "</div>";
+    } else if (v.default_applied) {
+      vHtml = '<div class="okbox">Your identity is verified, so you meet the platform default for this listing.</div>';
     } else if (v.required_pct !== null && v.required_pct !== undefined) {
       vHtml = '<div class="okbox">Your verification score is ' + v.score_pct + "%; this host asks for " + v.required_pct + "%.</div>";
     }
@@ -1306,7 +1346,12 @@ async function confirmBooking() {
       "Your stay is confirmed. Your guidebook is unlocked in the app.";
     show("scr-book-done");
   } catch (e) {
-    if (e.data && e.data.error === "verification_below_threshold") {
+    if (e.data && e.data.error === "verification_required") {
+      toast("Verified guests only for this listing. The quote screen shows how to complete verification.");
+      if (e.data.verification) state.draft.verification = e.data.verification;
+      renderQuote();
+      show("scr-book-quote");
+    } else if (e.data && e.data.error === "verification_below_threshold") {
       toast("Your verification is below this host's threshold. The quote screen shows the upgrade path.");
       renderQuote();
       show("scr-book-quote");
@@ -1337,23 +1382,32 @@ function renderTrips() {
       '<span class="pill ' + b.status + '">' + b.status.replace("_", " ") + "</span></button>";
   }).join("");
   document.querySelectorAll("[data-trip]").forEach((el) => {
-    el.addEventListener("click", () => openTrip(el.getAttribute("data-trip")));
+    el.addEventListener("click", (event) => guard(event.currentTarget, () => openTrip(el.getAttribute("data-trip"))));
   });
 }
 async function openTrip(id) {
-  const b = state.trips.find((x) => x.id === id);
+  let b = state.trips.find((x) => x.id === id);
   if (!b) return;
-  state.trip = b;
   state.cancelArmed = false;
   if (!state.live) {
     const det = FIXTURE_DETAILS[b.listing_id];
     state.tripCheckoutItems = det ? det.checkout_items : [];
   } else {
     try {
+      const r = await fn("/api/bookings");
+      const fresh = (r.bookings || []).find((x) => x.id === id);
+      if (fresh) {
+        b = fresh;
+        const idx = state.trips.findIndex((x) => x.id === id);
+        if (idx >= 0) state.trips[idx] = fresh;
+      }
+    } catch { /* the trip already loaded in My trips still opens below */ }
+    try {
       const det = await fn("/api/browse/" + encodeURIComponent(b.listing_id));
       state.tripCheckoutItems = det.listing.checkout_items || [];
     } catch { state.tripCheckoutItems = []; }
   }
+  state.trip = b;
   renderTrip();
   show("scr-trip");
 }
@@ -1662,9 +1716,9 @@ function wire() {
   $("landing-login").addEventListener("click", () => show("scr-login"));
   $("landing-roles").addEventListener("click", () => show("scr-role"));
   $("goto-login").addEventListener("click", () => show("scr-login"));
-  $("su-go").addEventListener("click", doSignup);
-  $("li-go").addEventListener("click", doLogin);
-  $("s-go").addEventListener("click", runSearch);
+  $("su-go").addEventListener("click", guarded(doSignup));
+  $("li-go").addEventListener("click", guarded(doLogin));
+  $("s-go").addEventListener("click", guarded(runSearch));
   $("home-trips").addEventListener("click", () => { renderTrips(); show("scr-trips"); });
   $("home-tastes").addEventListener("click", () => openTastes());
   $("home-logout").addEventListener("click", () => {
@@ -1679,7 +1733,7 @@ function wire() {
     show("scr-landing");
   });
   $("det-book").addEventListener("click", startBooking);
-  $("bd-go").addEventListener("click", submitDates);
+  $("bd-go").addEventListener("click", guarded(submitDates));
   $("bq-go").addEventListener("click", () => { renderExtras(); show("scr-book-extras"); });
   $("bx-charity").addEventListener("click", () => {
     state.draft.charity = !state.draft.charity;
@@ -1691,8 +1745,8 @@ function wire() {
       renderExtras();
     });
   });
-  $("bx-go").addEventListener("click", submitExtras);
-  $("bc-go").addEventListener("click", confirmBooking);
+  $("bx-go").addEventListener("click", guarded(submitExtras));
+  $("bc-go").addEventListener("click", guarded(confirmBooking));
   $("done-trips").addEventListener("click", () => { renderTrips(); show("scr-trips"); });
   $("done-browse").addEventListener("click", () => show("scr-home"));
   $("trips-cal").addEventListener("click", async () => {
@@ -1704,8 +1758,8 @@ function wire() {
     renderCalendar();
     show("scr-calendar");
   });
-  $("ci-go").addEventListener("click", doCheckin);
-  $("co-go").addEventListener("click", doCheckout);
+  $("ci-go").addEventListener("click", guarded(doCheckin));
+  $("co-go").addEventListener("click", guarded(doCheckout));
   $("cal-prev").addEventListener("click", () => calShift(-1));
   $("cal-next").addEventListener("click", () => calShift(1));
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
@@ -1749,23 +1803,22 @@ function wire() {
     const now = new Date();
     state.cal.cursor = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
   } catch (e) { /* the backdrop is decoration; the landing is the app */ }
-  loadCalendarEvents().then(finish, finish);
-  function finish() {
+  try { buildBackdrop(); } catch (e) { /* decoration only */ }
+  state.live = LIVE;
+  state.me = null;
+  state.browse = [];
+  state.trips = [];
+  state.trip = null;
+  state.listing = null;
+  state.detail = null;
+  state.draft = null;
+  renderRoles();
+  renderResults();
+  wire();
+  show("scr-landing");
+  loadCalendarEvents().then(() => {
     try { renderCalendar(); } catch (e) { /* decoration only */ }
-    try { buildBackdrop(); } catch (e) { /* decoration only */ }
-    state.live = LIVE;
-    state.me = null;
-    state.browse = [];
-    state.trips = [];
-    state.trip = null;
-    state.listing = null;
-    state.detail = null;
-    state.draft = null;
-    renderRoles();
-    renderResults();
-    wire();
-    show("scr-landing");
-  }
+  }, () => { /* decoration only */ });
 })();
 </script>
 </body>
