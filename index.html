@@ -1039,7 +1039,7 @@ function renderDetail() {
   $("det-tastes").innerHTML = (ltTastes.length || ltPicks.length)
     ? '<div style="height:14px"></div><div class="card"><h3 style="margin:0 0 6px">Local Tastes at this stay</h3>' +
       ltTastes.map((t) =>
-        '<div style="padding:8px 0;border-bottom:1px solid var(--line)"><b>' + esc(t.profile.display_name || "A Taste") + "</b>" +
+        '<div style="padding:8px 0;border-bottom:1px solid var(--line)"><b>' + esc((t.taste && t.taste.display_name) || t.label || "A Taste") + "</b>" +
         (t.services || []).map((sv) => '<br><span class="muted small">' + esc(sv.name) + (sv.base_price_cents != null ? " &middot; " + money(sv.base_price_cents) : "") + "</span>").join("") +
         "</div>"
       ).join("") +
