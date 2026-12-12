@@ -1,5 +1,10 @@
-/* Suiter Stays shell service worker: app-shell caching only. */
-const CACHE = "suiter-stays-v0.1.7";
+/* Suiter Stays shell service worker: app-shell caching only.
+   The shell document is served NETWORK-FIRST (full polish
+   pass): after a version bump, the very next load already runs
+   the new shell instead of serving the stale one once and only
+   catching up on the load after. The cache answers only when
+   the network fails. Static assets stay cache-first. */
+const CACHE = "suiter-stays-v0.1.8";
 const SHELL = [
   "./",
   "./index.html",
@@ -30,16 +35,28 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return; // API calls pass through
-  event.respondWith(
-    caches.match(req).then((hit) => {
-      const fresh = fetch(req).then((res) => {
+  const isShell = req.mode === "navigate" || url.pathname === "/" || url.pathname.endsWith("/index.html");
+  if (isShell) {
+    event.respondWith(
+      fetch(req).then((res) => {
         if (res && res.status === 200) {
           const copy = res.clone();
           caches.open(CACHE).then((cache) => cache.put(req, copy));
         }
         return res;
-      }).catch(() => hit);
-      return hit || fresh;
-    })
+      }).catch(() =>
+        caches.match(req).then((hit) => hit || caches.match("./index.html"))
+      )
+    );
+    return;
+  }
+  event.respondWith(
+    caches.match(req).then((hit) => hit || fetch(req).then((res) => {
+      if (res && res.status === 200) {
+        const copy = res.clone();
+        caches.open(CACHE).then((cache) => cache.put(req, copy));
+      }
+      return res;
+    }))
   );
 });
