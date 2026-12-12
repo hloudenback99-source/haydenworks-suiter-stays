@@ -929,7 +929,10 @@ function renderResults() {
   const label = PERSONA_META.find((p) => p.key === state.search.persona);
   $("results-title").textContent = state.search.persona ? ("Stays for " + label.label.toLowerCase()) : "Stays for you";
   if (!state.browse.length) {
-    $("results").innerHTML = '<div class="card empty">No stays match that yet. Try wider dates or a different trip type.</div>';
+    const searching = Boolean(state.search.q || state.search.persona || (state.search.checkIn && state.search.checkOut));
+    $("results").innerHTML = '<div class="card empty">' + (searching
+      ? "No stays match that yet. Try wider dates or a different trip type."
+      : "No stays are listed yet. When hosts publish their places, they show up here.") + "</div>";
     return;
   }
   $("results").innerHTML = state.browse.map((l) =>
@@ -1667,6 +1670,12 @@ function wire() {
   $("home-logout").addEventListener("click", () => {
     state.token = null;
     state.me = null;
+    state.browse = [];
+    state.trips = [];
+    state.listing = null;
+    state.detail = null;
+    state.draft = null;
+    state.trip = null;
     show("scr-landing");
   });
   $("det-book").addEventListener("click", startBooking);
@@ -1705,39 +1714,58 @@ function wire() {
 }
 
 /* Boot: render the app in fixture state first (the backdrop scrolls
-   the real screens), then land on the shared landing. */
+   the real screens), then land on the shared landing. The backdrop
+   pass is decoration, so it always runs against the fixture data,
+   even when DEPLOY is filled, and it can never strand the app.
+   (The v0.1.3 boot ran this pass in live mode: openListing made a
+   real /api/browse call for a fixture id, the call 404ed, state.listing
+   stayed null, fixtureQuote threw on it, and the boot died before
+   wire() ran or the landing showed. The app sat on a fixture home
+   as "Demo Guest" with dead controls. QA role-chain run,
+   2026-12-09.) */
 (function boot() {
-  renderRoles();
-  state.me = clone(FIXTURE_ME);
-  state.browse = clone(FIXTURE_BROWSE);
-  state.trips = fixtureTrips();
-  enterHome();
-  openListing("fx-s1");
-  state.draft = {
-    listingId: "fx-s1", checkIn: dstr(7), checkOut: dstr(10), guests: 2, persona: "",
-    charity: true, protection: "partner_standard", paymentTiming: "ahead", quote: null, verification: null,
-  };
-  const q = fixtureQuote(state.listing, state.draft);
-  state.draft.quote = q.quote;
-  state.draft.verification = q.verification;
-  renderQuote();
-  renderTrips();
-  state.trip = state.trips.find((b) => b.id === "fx-b2");
-  state.tripCheckoutItems = FIXTURE_DETAILS["fx-s1"].checkout_items;
-  renderTrip();
-  renderCheckoutItems();
-  const now = new Date();
-  state.cal.cursor = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-  loadCalendarEvents().then(() => {
-    renderCalendar();
-    buildBackdrop();
-    wire();
+  const LIVE = state.live;
+  state.live = false;
+  try {
+    renderRoles();
+    state.me = clone(FIXTURE_ME);
+    state.browse = clone(FIXTURE_BROWSE);
+    state.trips = fixtureTrips();
+    enterHome();
+    openListing("fx-s1");
+    state.draft = {
+      listingId: "fx-s1", checkIn: dstr(7), checkOut: dstr(10), guests: 2, persona: "",
+      charity: true, protection: "partner_standard", paymentTiming: "ahead", quote: null, verification: null,
+    };
+    const q = fixtureQuote(state.listing, state.draft);
+    state.draft.quote = q.quote;
+    state.draft.verification = q.verification;
+    renderQuote();
+    renderTrips();
+    state.trip = state.trips.find((b) => b.id === "fx-b2");
+    state.tripCheckoutItems = FIXTURE_DETAILS["fx-s1"].checkout_items;
+    renderTrip();
+    renderCheckoutItems();
+    const now = new Date();
+    state.cal.cursor = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  } catch (e) { /* the backdrop is decoration; the landing is the app */ }
+  loadCalendarEvents().then(finish, finish);
+  function finish() {
+    try { renderCalendar(); } catch (e) { /* decoration only */ }
+    try { buildBackdrop(); } catch (e) { /* decoration only */ }
+    state.live = LIVE;
     state.me = null;
     state.browse = [];
     state.trips = [];
     state.trip = null;
+    state.listing = null;
+    state.detail = null;
+    state.draft = null;
+    renderRoles();
+    renderResults();
+    wire();
     show("scr-landing");
-  });
+  }
 })();
 </script>
 </body>
